@@ -1,0 +1,24 @@
+# Sample configuration for Todo App
+# This file demonstrates the configuration format
+
+# Storage configuration
+storage:
+  type: "sqlite"  # Options: "file", "sqlite", "postgresql"
+  data_path: "~/todoapp/todos.sqlite"  # Path to data file
+  file_mode: 0644  # File permissions
+
+# Application settings
+app:
+  name: "todoapp"  # Application name
+  version: "0.1.0"  # Application version
+  description: "A simple todo CLI application"  # App description
+  log_level: "info"  # Log level: "debug", "info", "warn", "error"
+  data_dir: "~/.todoapp"  # Application data directory
+  cache_dir: "~/.cache/todoapp"  # Cache directory
+  max_backups: 3  # Maximum backup files to keep
+
+# CLI settings
+cli:
+  output_format: "table"  # Output format: "table", "json", "yaml"
+  pagination: 50  # Items per page
+  color_output: true  # Enable colored output

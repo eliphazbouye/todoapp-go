@@ -3,6 +3,7 @@ package config
 
 import (
 	// Standard library imports
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,32 @@ import (
 	// External imports
 )
 
+var ErrConfigNotFound = errors.New("no config file found")
+
+var projectRoot string
+
+func init() {
+	// Find project root by searching upwards for go.mod from the current working directory.
+	// This is more reliable than using os.Executable() when running with `go run`.
+	path, err := os.Getwd()
+	if err != nil {
+		return
+	}
+
+	for {
+		if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+			projectRoot = path
+			return
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			// Reached root directory, go.mod not found
+			return
+		}
+		path = parent
+	}
+}
+
 // Config represents the application configuration
 type Config struct {
 	// Data storage configuration
@@ -21,26 +48,26 @@ type Config struct {
 		// File-based storage settings
 		// TODO: Support environment variable overrides
 		// TODO: Support config file overrides
-		Type     string // "file", "sqlite", "postgresql"
-		DataPath string // Path to data file
-		FileMode int    // File permissions
+		Type     string `yaml:"type"`      // "file", "sqlite", "postgresql"
+		DataPath string `yaml:"data_path"` // Path to data file
+		FileMode int    `yaml:"file_mode"` // File permissions
 	} `yaml:"storage"`
 
 	// Application settings
 	App struct {
 		// Application metadata
 		// TODO: Load from build-time variables
-		Name        string // App name
-		Version     string // App version
-		Description string // App description
+		Name        string `yaml:"name"`
+		Version     string `yaml:"version"`
+		Description string `yaml:"description"`
 
 		// Runtime settings
 		// TODO: Support different log levels
 		// TODO: Support custom log format
-		LogLevel   string // "debug", "info", "warn", "error"
-		DataDir    string // Application data directory
-		CacheDir   string // Cache directory
-		MaxBackups int    // Maximum backup files
+		LogLevel   string `yaml:"log_level"`   // "debug", "info", "warn", "error"
+		DataDir    string `yaml:"data_dir"`    // Application data directory
+		CacheDir   string `yaml:"cache_dir"`   // Cache directory
+		MaxBackups int    `yaml:"max_backups"` // Maximum backup files
 	} `yaml:"app"`
 
 	// CLI settings
@@ -48,65 +75,89 @@ type Config struct {
 		// TODO: Support custom command aliases
 		// TODO: Support custom output formats
 		// TODO: Support custom pagination
-		OutputFormat string // "table", "json", "yaml"
-		Pagination   int    // Items per page
-		ColorOutput  bool   // Enable colored output
+		OutputFormat string `yaml:"output_format"` // "table", "json", "yaml"
+		Pagination   int    `yaml:"pagination"`    // Items per page
+		ColorOutput  bool   `yaml:"color_output"`  // Enable colored output
 	} `yaml:"cli"`
 }
 
-// DefaultConfig returns a configuration with default values
-// TODO: Load defaults from environment
-// TODO: Support profile-based configurations
-// TODO: Validate configuration on creation
-func DefaultConfig() *Config {
-	// TODO: Get user home directory
-	// TODO: Resolve ~ in paths
-	// TODO: Set platform-specific defaults
+// CreateDefaultConfigFile copies the root config.yaml to the user's config directory.
+func CreateDefaultConfigFile() error {
+	if projectRoot == "" {
+		// This can happen if the app is run from a location where go.mod cannot be found in parent dirs.
+		return fmt.Errorf("project root not found, cannot locate source for default config")
+	}
+	sourcePath := filepath.Join(projectRoot, "config.yaml")
 
-	cfg := &Config{}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("could not get user home directory: %w", err)
+	}
+	destDir := filepath.Join(home, ".todoapp")
+	destPath := filepath.Join(destDir, "config.yaml")
 
-	// Default storage configuration
-	cfg.Storage.Type = "sqlite"
-	cfg.Storage.DataPath = getDefaultDataPath()
-	cfg.Storage.FileMode = 0644
+	// Check if file already exists.
+	if _, err := os.Stat(destPath); err == nil {
+		fmt.Printf("Configuration file already exists at %s. Nothing to do.\n", destPath)
+		return nil // Already exists, nothing to do.
+	}
 
-	// Default application configuration
-	cfg.App.Name = "todoapp"
-	cfg.App.Version = "dev"
-	cfg.App.Description = "A simple todo CLI application"
-	cfg.App.LogLevel = "info"
-	cfg.App.DataDir = getDefaultDataDir()
-	cfg.App.CacheDir = getDefaultCacheDir()
-	cfg.App.MaxBackups = 5
+	fmt.Printf("Creating default configuration at %s\n", destPath)
 
-	// Default CLI configuration
-	cfg.CLI.OutputFormat = "table"
-	cfg.CLI.Pagination = 50
-	cfg.CLI.ColorOutput = true
+	// Ensure destination directory exists.
+	if err := os.MkdirAll(destDir, 0755); err != nil {
+		return fmt.Errorf("could not create config directory %s: %w", destDir, err)
+	}
 
-	// TODO: Load from environment variables
-	// TODO: Load from config file
-	// TODO: Override with command line flags
+	// Read source config from the project root.
+	sourceData, err := os.ReadFile(sourcePath)
+	if err != nil {
+		return fmt.Errorf("could not read source config %s: %w", sourcePath, err)
+	}
 
-	return cfg
+	// Write destination config.
+	if err := os.WriteFile(destPath, sourceData, 0644); err != nil {
+		return fmt.Errorf("could not write destination config %s: %w", destPath, err)
+	}
+
+	return nil
 }
 
 // LoadConfig loads configuration from multiple sources
-func LoadConfig() (*Config, error) {
-	// Step 1: Start with defaults
-	cfg := DefaultConfig()
-
-	// Step 2: Load from config file
-	configFile, err := findConfigFile("")
-	if err == nil {
-		fileCfg, err := loadYAMLConfig(configFile)
-		if err != nil {
-			return nil, fmt.Errorf("failed to load config file: %w", err)
+func LoadConfig(customPath string) (*Config, error) {
+	// Step 1: Find config file, or create a default one.
+	configFile, err := findConfigFile(customPath)
+	if err != nil {
+		if errors.Is(err, ErrConfigNotFound) {
+			// Only create default if no custom path was given
+			if customPath == "" {
+				if err := CreateDefaultConfigFile(); err != nil {
+					return nil, err
+				}
+				// Retry finding the config file.
+				configFile, err = findConfigFile("")
+				if err != nil {
+					return nil, fmt.Errorf("failed to find config file after creating default: %w", err)
+				}
+			} else {
+				return nil, err // Return original "not found" error for custom path
+			}
+		} else {
+			// This would be for a custom path that wasn't found.
+			return nil, err
 		}
-		mergeConfig(cfg, fileCfg)
 	}
 
-	// Step 3: Normalize and validate
+	// Step 2: Load from config file
+	cfg, err := loadYAMLConfig(configFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load config file: %w", err)
+	}
+
+	// Step 3: Override with environment variables
+	overrideWithEnv(cfg)
+
+	// Step 4: Normalize and validate
 	normalizeConfig(cfg)
 
 	return cfg, cfg.Validate()
@@ -116,15 +167,14 @@ func LoadConfig() (*Config, error) {
 func findConfigFile(customPath string) (string, error) {
 	// Priority 1: Custom path from flag
 	if customPath != "" {
-		if absPath, err := filepath.Abs(customPath); err == nil {
-			if fileExists(absPath) {
-				fmt.Printf("DEBUG: Found config file at custom path: %s\n", absPath)
-				return absPath, nil
-			}
+		path := expandPath(customPath)
+		if fileExists(path) {
+			return path, nil
 		}
+		return "", fmt.Errorf("config file not found at specified path: %s", customPath)
 	}
 
-	// Priority 2-5: Standard locations
+	// Priority 2-5: S;tandard locations
 	locations := []string{
 		"./config.yaml",
 		"./config.yml",
@@ -135,17 +185,13 @@ func findConfigFile(customPath string) (string, error) {
 	}
 
 	for _, location := range locations {
-		expandedPath := expandTilde(location)
-		fmt.Printf("DEBUG: Checking config path: %s -> %s\n", location, expandedPath)
+		expandedPath := expandPath(location)
 		if fileExists(expandedPath) {
-			fmt.Printf("DEBUG: Found config file at: %s\n", expandedPath)
 			return expandedPath, nil
-		} else {
-			fmt.Printf("DEBUG: File does not exist: %s\n", expandedPath)
 		}
 	}
 
-	return "", fmt.Errorf("no config file found")
+	return "", ErrConfigNotFound
 }
 
 // loadYAMLConfig loads and parses YAML config file
@@ -155,15 +201,10 @@ func loadYAMLConfig(filename string) (*Config, error) {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
 
-	fmt.Printf("DEBUG: YAML content:\n%s\n", string(data))
-
 	var cfg Config
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("failed to parse YAML config: %w", err)
 	}
-
-	fmt.Printf("DEBUG: Parsed config - Type: %s, DataPath: %s, LogLevel: %s\n",
-		cfg.Storage.Type, cfg.Storage.DataPath, cfg.App.LogLevel)
 
 	return &cfg, nil
 }
@@ -274,17 +315,6 @@ func contains(slice []string, item string) bool {
 	return false
 }
 
-// expandPath expands ~ and environment variables in a path
-// TODO: Expand ~ to home directory
-// TODO: Expand environment variables like $HOME
-// TODO: Handle Windows environment variables
-func expandPath(path string) string {
-	// TODO: Expand ~ to home directory
-	// TODO: Expand environment variables
-	// TODO: Return expanded path
-	return path
-}
-
 // getEnv gets environment variable with default value
 func getEnv(key, defaultValue string) string {
 	if value := os.Getenv(key); value != "" {
@@ -364,10 +394,38 @@ func mergeConfig(base, override *Config) {
 
 // normalizeConfig normalizes configuration paths and values
 func normalizeConfig(cfg *Config) {
-	// Normalize paths
-	cfg.Storage.DataPath = expandTilde(cfg.Storage.DataPath)
-	cfg.App.DataDir = expandTilde(cfg.App.DataDir)
-	cfg.App.CacheDir = expandTilde(cfg.App.CacheDir)
+	// Expand tilde and environment variables in paths
+	cfg.Storage.DataPath = expandPath(cfg.Storage.DataPath)
+	cfg.App.DataDir = expandPath(cfg.App.DataDir)
+	cfg.App.CacheDir = expandPath(cfg.App.CacheDir)
+}
+
+// expandPath expands environment variables and ~ in paths
+func expandPath(path string) string {
+	// First expand environment variables like $HOME, $USER
+	expanded := os.ExpandEnv(path)
+
+	// Then expand tilde ~ to home directory
+	if strings.HasPrefix(expanded, "~") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return expanded // return as-is if home not found
+		}
+		return filepath.Join(home, strings.TrimPrefix(expanded, "~"))
+	}
+
+	// For relative paths, resolve them against the project root if found.
+	if !filepath.IsAbs(expanded) {
+		if projectRoot != "" {
+			return filepath.Join(projectRoot, expanded)
+		}
+		// Fallback to making it absolute based on the current working directory.
+		if abs, err := filepath.Abs(expanded); err == nil {
+			return abs
+		}
+	}
+
+	return filepath.Clean(expanded)
 }
 
 // expandTilde expands ~ to home directory
@@ -380,4 +438,54 @@ func expandTilde(path string) string {
 		return filepath.Join(home, strings.TrimPrefix(path, "~"))
 	}
 	return path
+}
+
+// overrideWithEnv overrides configuration with environment variables
+func overrideWithEnv(cfg *Config) {
+	// Storage configuration
+	if envType := getEnv("TODOAPP_STORAGE_TYPE", ""); envType != "" {
+		cfg.Storage.Type = envType
+	}
+	if envPath := getEnv("TODOAPP_STORAGE_DATA_PATH", ""); envPath != "" {
+		cfg.Storage.DataPath = envPath
+	}
+	if envMode := getEnvInt("TODOAPP_STORAGE_FILE_MODE", 0); envMode != 0 {
+		cfg.Storage.FileMode = envMode
+	}
+
+	// App configuration
+	if envName := getEnv("TODOAPP_APP_NAME", ""); envName != "" {
+		cfg.App.Name = envName
+	}
+	if envVersion := getEnv("TODOAPP_APP_VERSION", ""); envVersion != "" {
+		cfg.App.Version = envVersion
+	}
+	if envDescription := getEnv("TODOAPP_APP_DESCRIPTION", ""); envDescription != "" {
+		cfg.App.Description = envDescription
+	}
+	if envLogLevel := getEnv("TODOAPP_APP_LOG_LEVEL", ""); envLogLevel != "" {
+		cfg.App.LogLevel = envLogLevel
+	}
+	if envDataDir := getEnv("TODOAPP_APP_DATA_DIR", ""); envDataDir != "" {
+		cfg.App.DataDir = envDataDir
+	}
+	if envCacheDir := getEnv("TODOAPP_APP_CACHE_DIR", ""); envCacheDir != "" {
+		cfg.App.CacheDir = envCacheDir
+	}
+	if envMaxBackups := getEnvInt("TODOAPP_APP_MAX_BACKUPS", 0); envMaxBackups != 0 {
+		cfg.App.MaxBackups = envMaxBackups
+	}
+
+	// CLI configuration
+	if envFormat := getEnv("TODOAPP_CLI_OUTPUT_FORMAT", ""); envFormat != "" {
+		cfg.CLI.OutputFormat = envFormat
+	}
+	if envPagination := getEnvInt("TODOAPP_CLI_PAGINATION", 0); envPagination != 0 {
+		cfg.CLI.Pagination = envPagination
+	}
+	if envColorValue := os.Getenv("TODOAPP_CLI_COLOR_OUTPUT"); envColorValue != "" {
+		if colorBool, err := strconv.ParseBool(envColorValue); err == nil {
+			cfg.CLI.ColorOutput = colorBool
+		}
+	}
 }
